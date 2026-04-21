@@ -8,6 +8,7 @@ import os
 import sys
 import unittest
 import pandas as pd
+import click
 from datetime import datetime, timedelta
 
 # 添加src目录到Python路径
@@ -89,6 +90,50 @@ class TestDataProcessor(unittest.TestCase):
         self.assertEqual(len(result), 3)
         self.assertEqual(removed, 1)
     
+    def test_remove_duplicates_transitive_similarity(self):
+        """测试传递相似度（连通分量算法）
+        
+        场景：A像B、B像C，但A不像C
+        旧算法：C会单独留下
+        新算法（连通分量）：A、B、C应该被分到同一组（通过传递性）
+        
+        测试数据：
+        - A: "如何提升工作效率的10个技巧"
+        - B: "如何提升工作效率的十个技巧"  (与A相似)
+        - C: "如何提升工作效率的10个好方法"  (与B相似，与A可能不相似)
+        """
+        df = pd.DataFrame({
+            "文章标题": [
+                "如何提升工作效率的10个技巧",
+                "如何提升工作效率的十个技巧",
+                "如何提升工作效率的10个好方法",
+                "完全不相关的另一篇文章"
+            ],
+            "发布时间": [
+                "2024-01-15 10:00:00",
+                "2024-01-15 11:00:00",
+                "2024-01-15 12:00:00",
+                "2024-01-16 10:00:00"
+            ],
+            "阅读量": [1000, 1500, 2000, 5000],
+            "点赞数": [100, 150, 200, 500],
+            "评论数": [50, 75, 100, 250],
+            "分享数": [30, 45, 60, 150],
+            "收藏数": [20, 30, 40, 100],
+            "平台来源": ["微博", "微博", "微博", "微博"],
+            "文章链接": ["", "", "", ""]
+        })
+        
+        result, removed = self.processor.remove_duplicates(df)
+        
+        self.assertLess(len(result), len(df), "应该去除一些重复数据")
+        
+        unique_titles = result["文章标题"].unique()
+        self.assertEqual(len(unique_titles), 2, 
+                         "通过传递相似度，A、B、C应该被分到同一组，最终剩下2组（相似组 + 不相关文章）")
+        
+        click.echo(f"传递相似度测试通过！去除了 {removed} 条重复数据")
+    
     def test_remove_duplicates_different_platforms(self):
         """测试不同平台的相同标题不被去重"""
         df = pd.DataFrame({
@@ -167,6 +212,7 @@ class TestDataProcessor(unittest.TestCase):
         expected_columns = [
             "文章标题",
             "发布时间",
+            "时间解析状态",
             "阅读量",
             "点赞数",
             "评论数",

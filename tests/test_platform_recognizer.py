@@ -199,8 +199,8 @@ class TestPlatformRecognizer(unittest.TestCase):
         handler = WeiboPlatform()
         result = handler.extract(df)
         
-        # 检查列数（标准列是9列）
-        self.assertEqual(len(result.columns), 9)
+        # 检查列数（标准列是10列，包含时间解析状态）
+        self.assertEqual(len(result.columns), 10)
         
         # 检查数据条数
         self.assertEqual(len(result), 2)

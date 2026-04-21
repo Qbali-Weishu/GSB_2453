@@ -36,6 +36,7 @@ class BasePlatform(ABC):
     standard_columns: List[str] = [
         "文章标题",
         "发布时间",
+        "时间解析状态",
         "阅读量",
         "点赞数",
         "评论数",

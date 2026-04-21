@@ -26,6 +26,7 @@ class DataProcessor:
     standard_columns = [
         "文章标题",
         "发布时间",
+        "时间解析状态",
         "阅读量",
         "点赞数",
         "评论数",
@@ -201,7 +202,12 @@ class DataProcessor:
     def _group_similar_titles(self, titles: List[str], indices: List[int], 
                                threshold: float = 0.9) -> List[List[int]]:
         """
-        根据标题相似度分组
+        根据标题相似度分组（使用连通分量算法处理传递相似度）
+        
+        连通分量算法：
+        - 每个标题是图中的一个节点
+        - 如果两个标题相似度 >= 阈值，添加一条边
+        - 通过传递性找出所有连通分量（A→B→C 则 A、B、C 在同一组）
         
         Args:
             titles: 标题列表
@@ -214,38 +220,49 @@ class DataProcessor:
         if not titles:
             return []
         
-        grouped = []
-        processed = set()
+        n = len(titles)
         
-        for i in range(len(titles)):
-            if i in processed:
-                continue
-            
-            current_group = [indices[i]]
-            processed.add(i)
-            
-            current_title = str(titles[i]).lower()
-            
-            for j in range(i + 1, len(titles)):
-                if j in processed:
+        parent = list(range(n))
+        
+        def find(u):
+            while parent[u] != u:
+                parent[u] = parent[parent[u]]
+                u = parent[u]
+            return u
+        
+        def union(u, v):
+            u_root = find(u)
+            v_root = find(v)
+            if u_root != v_root:
+                parent[v_root] = u_root
+        
+        normalized_titles = [str(t).lower() for t in titles]
+        
+        for i in range(n):
+            for j in range(i + 1, n):
+                if find(i) == find(j):
                     continue
                 
-                other_title = str(titles[j]).lower()
+                title_i = normalized_titles[i]
+                title_j = normalized_titles[j]
                 
-                if current_title == other_title:
-                    current_group.append(indices[j])
-                    processed.add(j)
+                if title_i == title_j:
+                    union(i, j)
                     continue
                 
                 if threshold < 1.0:
-                    similarity = difflib.SequenceMatcher(None, current_title, other_title).ratio()
+                    similarity = difflib.SequenceMatcher(None, title_i, title_j).ratio()
                     if similarity >= threshold:
-                        current_group.append(indices[j])
-                        processed.add(j)
-            
-            grouped.append(current_group)
+                        union(i, j)
         
-        return grouped
+        groups = {}
+        for i in range(n):
+            root = find(i)
+            if root not in groups:
+                groups[root] = []
+            groups[root].append(indices[i])
+        
+        return list(groups.values())
     
     def generate_platform_summary(self, df: pd.DataFrame) -> pd.DataFrame:
         """
@@ -411,7 +428,10 @@ class DataProcessor:
                       platform_summary: Optional[pd.DataFrame] = None,
                       processing_summary: Optional[List[Dict[str, Any]]] = None) -> str:
         """
-        导出数据到CSV文件
+        导出数据到CSV文件（所有内容合并到一个文件）
+        
+        CSV 不支持多个 sheet，所以将所有内容追加到同一个文件中，
+        使用空行分隔不同的数据块。
         
         Args:
             data_df: 标准数据框
@@ -437,14 +457,20 @@ class DataProcessor:
             data_df.to_csv(output_path, index=False, encoding='utf-8-sig')
         
         if platform_summary is not None and not platform_summary.empty:
-            base_path = os.path.splitext(output_path)[0]
-            summary_path = f"{base_path}_platform_summary.csv"
-            platform_summary.to_csv(summary_path, index=False, encoding='utf-8-sig')
+            with open(output_path, 'a', encoding='utf-8-sig', newline='') as f:
+                f.write('\n')
+                f.write('===== 平台统计 =====\n')
+            
+            with open(output_path, 'a', encoding='utf-8-sig', newline='') as f:
+                platform_summary.to_csv(f, index=False, header=True, encoding='utf-8-sig')
         
         if processing_summary:
-            base_path = os.path.splitext(output_path)[0]
-            summary_path = f"{base_path}_processing_summary.csv"
+            with open(output_path, 'a', encoding='utf-8-sig', newline='') as f:
+                f.write('\n')
+                f.write('===== 处理摘要 =====\n')
+            
             summary_df = pd.DataFrame(processing_summary)
-            summary_df.to_csv(summary_path, index=False, encoding='utf-8-sig')
+            with open(output_path, 'a', encoding='utf-8-sig', newline='') as f:
+                summary_df.to_csv(f, index=False, header=True, encoding='utf-8-sig')
         
         return output_path

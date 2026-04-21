@@ -51,8 +51,9 @@ class WeiboPlatform(BasePlatform):
         
         for _, row in df.iterrows():
             publish_time_str = self.safe_get_value(row, publish_time_col, default="")
-            publish_time_dt = TimeParser.parse(str(publish_time_str), default_time=TimeParser.DEFAULT_TIME)
+            publish_time_dt, time_parsed = TimeParser.parse_with_fallback(str(publish_time_str))
             publish_time = TimeParser.format(publish_time_dt)
+            time_parse_status = "成功" if time_parsed else "失败"
             
             article_link = self._extract_link(row, link_col, ["微博链接", "博文链接", "链接", "URL", "链接地址"])
             
@@ -62,6 +63,7 @@ class WeiboPlatform(BasePlatform):
             standard_row = {
                 "文章标题": title,
                 "发布时间": publish_time,
+                "时间解析状态": time_parse_status,
                 "阅读量": self.safe_get_value(row, read_count_col, default=0),
                 "点赞数": self.safe_get_value(row, like_count_col, default=0),
                 "评论数": self.safe_get_value(row, comment_count_col, default=0),
