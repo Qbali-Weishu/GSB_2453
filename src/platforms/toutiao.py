@@ -1,7 +1,19 @@
+import os
+import sys
 import pandas as pd
 import random
 from datetime import datetime, timedelta
-from .base import BasePlatform, PlatformType
+from typing import Optional
+
+# 确保可以导入同级模块
+current_dir = os.path.dirname(os.path.abspath(__file__))
+src_dir = os.path.dirname(current_dir)
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+
+from platforms.base import BasePlatform, PlatformType
+from utils.time_parser import TimeParser
+from utils.config_loader import ConfigLoader
 
 
 class ToutiaoPlatform(BasePlatform):
@@ -11,35 +23,60 @@ class ToutiaoPlatform(BasePlatform):
     
     platform_type = PlatformType.TOUTIAO
     
-    # 今日头条导出文件的关键列名和可能的变体
-    key_columns = {
-        "标题": ["标题", "文章标题", "内容标题", "作品标题"],
-        "发布时间": ["发布时间", "发布日期", "时间", "发表时间"],
-        "阅读量": ["阅读量", "阅读", "阅读数", "播放量", "播放"],
-        "点赞数": ["点赞数", "点赞", "赞数"],
-        "评论数": ["评论数", "评论", "评论量"],
-        "分享数": ["分享数", "分享", "转发数", "转发"],
-        "收藏数": ["收藏数", "收藏"]
-    }
+    _config = None
+    
+    @classmethod
+    def _get_config(cls):
+        if cls._config is None:
+            cls._config = ConfigLoader.get_platform_config("今日头条")
+            if cls._config is None:
+                cls._config = {
+                    "unique_identifiers": ["推荐量", "阅读完成率", "完读率"],
+                    "key_columns": {
+                        "标题": ["标题", "文章标题", "内容标题", "作品标题"],
+                        "发布时间": ["发布时间", "发布日期", "时间", "发表时间"],
+                        "阅读量": ["阅读量", "阅读", "阅读数", "播放量", "播放"],
+                        "点赞数": ["点赞数", "点赞", "赞数"],
+                        "评论数": ["评论数", "评论", "评论量"],
+                        "分享数": ["分享数", "分享", "转发数", "转发"],
+                        "收藏数": ["收藏数", "收藏"],
+                        "文章链接": ["文章链接", "链接", "作品链接", "URL"]
+                    },
+                    "url_patterns": [
+                        "https://www.toutiao.com/article/{article_id}/"
+                    ]
+                }
+        return cls._config
+    
+    @property
+    def key_columns(self):
+        config = self._get_config()
+        return config.get("key_columns", {})
+    
+    @property
+    def unique_identifiers(self):
+        config = self._get_config()
+        return config.get("unique_identifiers", [])
+    
+    @property
+    def url_patterns(self):
+        config = self._get_config()
+        return config.get("url_patterns", [])
     
     def recognize(self, df: pd.DataFrame, file_path: str) -> bool:
         """
         识别数据是否属于今日头条平台
-        """
-        # 检查列名
-        toutiao_keywords = ["作品标题", "播放量", "推荐量", "阅读完成率", "完读率"]
-        matched_columns = 0
         
+        识别逻辑：
+        1. 首先检查是否有今日头条特有的列名（unique_identifiers）
+        2. 检查文件路径是否包含今日头条相关关键词
+        """
+        # 检查独特标识符 - 这是最可靠的识别方式
         for col in df.columns:
             normalized = self.normalize_column_name(col)
-            for keyword in toutiao_keywords:
-                if self.normalize_column_name(keyword) == normalized:
-                    matched_columns += 1
-                    break
-        
-        # 如果有2个以上的匹配列，则认为是今日头条
-        if matched_columns >= 2:
-            return True
+            for identifier in self.unique_identifiers:
+                if self.normalize_column_name(identifier) == normalized:
+                    return True
         
         # 检查文件名
         file_name = file_path.lower()
@@ -55,30 +92,26 @@ class ToutiaoPlatform(BasePlatform):
         从今日头条原始数据中抽取标准字段
         """
         # 查找各列的实际列名
-        title_col = self.find_column(df, self.key_columns["标题"])
-        publish_time_col = self.find_column(df, self.key_columns["发布时间"])
-        read_count_col = self.find_column(df, self.key_columns["阅读量"])
-        like_count_col = self.find_column(df, self.key_columns["点赞数"])
-        comment_count_col = self.find_column(df, self.key_columns["评论数"])
-        share_count_col = self.find_column(df, self.key_columns["分享数"])
-        collect_count_col = self.find_column(df, self.key_columns["收藏数"])
+        title_col = self.find_column(df, self.key_columns.get("标题", []))
+        publish_time_col = self.find_column(df, self.key_columns.get("发布时间", []))
+        read_count_col = self.find_column(df, self.key_columns.get("阅读量", []))
+        like_count_col = self.find_column(df, self.key_columns.get("点赞数", []))
+        comment_count_col = self.find_column(df, self.key_columns.get("评论数", []))
+        share_count_col = self.find_column(df, self.key_columns.get("分享数", []))
+        collect_count_col = self.find_column(df, self.key_columns.get("收藏数", []))
+        link_col = self.find_column(df, self.key_columns.get("文章链接", []))
         
         # 构建标准数据框
         result = []
         
         for _, row in df.iterrows():
-            # 提取发布时间
-            publish_time = self.safe_get_value(row, publish_time_col, default="")
-            # 尝试解析时间格式
-            if publish_time:
-                try:
-                    # 今日头条的时间格式可能是：2024-01-01 12:00:00
-                    if isinstance(publish_time, str):
-                        publish_time = publish_time.replace('/', '-')
-                        if len(publish_time) == 10:  # 只有日期
-                            publish_time += " 00:00:00"
-                except:
-                    pass
+            # 提取发布时间 - 使用TimeParser正确解析
+            publish_time_str = self.safe_get_value(row, publish_time_col, default="")
+            publish_time_dt = TimeParser.parse(str(publish_time_str))
+            publish_time = TimeParser.format(publish_time_dt) if publish_time_dt else ""
+            
+            # 提取文章链接
+            article_link = self._extract_link(row, link_col)
             
             # 构建标准行
             standard_row = {
@@ -90,11 +123,42 @@ class ToutiaoPlatform(BasePlatform):
                 "分享数": self.safe_get_value(row, share_count_col, default=0),
                 "收藏数": self.safe_get_value(row, collect_count_col, default=0),
                 "平台来源": self.platform_type.value,
-                "文章链接": ""
+                "文章链接": article_link
             }
             result.append(standard_row)
         
         return pd.DataFrame(result, columns=self.standard_columns)
+    
+    def _extract_link(self, row: pd.Series, link_col: Optional[str]) -> str:
+        """
+        提取文章链接
+        """
+        # 首先尝试从原始数据中获取链接
+        if link_col and link_col in row.index:
+            link = row[link_col]
+            if link and not pd.isna(link) and str(link).strip():
+                return str(link).strip()
+        
+        # 尝试从其他可能的列中获取链接
+        possible_link_columns = ["链接", "URL", "链接地址", "文章链接", "作品链接"]
+        for col in possible_link_columns:
+            if col in row.index:
+                link = row[col]
+                if link and not pd.isna(link) and str(link).strip():
+                    return str(link).strip()
+        
+        # 如果没有找到链接，尝试从行数据中查找URL格式的字符串
+        for col in row.index:
+            value = row[col]
+            if value and not pd.isna(value):
+                value_str = str(value)
+                import re
+                url_pattern = r'https?://[^\s<>"]+|www\.[^\s<>"]+'
+                urls = re.findall(url_pattern, value_str)
+                if urls:
+                    return urls[0]
+        
+        return ""
     
     def generate_mock_data(self, count: int = 10) -> pd.DataFrame:
         """
@@ -134,6 +198,15 @@ class ToutiaoPlatform(BasePlatform):
             minutes_offset = random.randint(0, 59)
             publish_time = base_time + timedelta(days=days_offset, hours=hours_offset, minutes=minutes_offset)
             
+            # 随机生成相对时间格式（用于测试时间解析）
+            relative_time_formats = [
+                publish_time.strftime("%Y-%m-%d %H:%M:%S"),
+                f"{random.randint(1, 59)}分钟前",
+                f"{random.randint(1, 23)}小时前",
+                f"{random.randint(1, 7)}天前",
+            ]
+            publish_time_str = random.choice(relative_time_formats)
+            
             # 随机生成各项数据（今日头条数据通常较大）
             read_count = random.randint(10000, 500000)
             recommend_count = int(read_count * random.uniform(5, 20))
@@ -144,7 +217,7 @@ class ToutiaoPlatform(BasePlatform):
             
             row = {
                 "作品标题": random.choice(article_titles),
-                "发布时间": publish_time.strftime("%Y-%m-%d %H:%M:%S"),
+                "发布时间": publish_time_str,
                 "播放量": read_count,
                 "点赞数": like_count,
                 "评论数": comment_count,

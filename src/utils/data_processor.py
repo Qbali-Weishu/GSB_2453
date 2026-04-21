@@ -11,6 +11,8 @@ if src_dir not in sys.path:
 
 from platforms.base import BasePlatform
 from utils.platform_recognizer import PlatformRecognizer
+from utils.time_parser import TimeParser
+from utils.config_loader import ConfigLoader
 
 
 class DataProcessor:
@@ -116,8 +118,8 @@ class DataProcessor:
         去除重复数据
         
         去重规则：
-        1. 相同文章标题 + 相同平台来源 + 相近发布时间（24小时内）视为重复
-        2. 或 完全相同的文章标题 + 相同平台来源
+        1. 相同文章标题 + 相同平台来源 + 发布时间在24小时内视为重复
+        2. 使用datetime精确计算时间差，而不是简单的字符串比较
         
         Args:
             df: 原始数据框
@@ -129,27 +131,70 @@ class DataProcessor:
             return df, 0
         
         original_count = len(df)
-        
-        # 首先处理发布时间列，尝试转换为统一格式
         df = df.copy()
         
-        # 创建一个用于去重的唯一标识列
-        def create_unique_key(row):
-            # 使用标题、平台和发布时间的前10个字符（日期部分）作为标识
-            title = str(row["文章标题"]).strip()
-            platform = str(row["平台来源"]).strip()
-            publish_time = str(row["发布时间"]).strip()[:10]  # 只取日期部分
+        # 获取去重配置
+        dedup_config = ConfigLoader.get_deduplication_config()
+        time_window_hours = dedup_config.get("time_window_hours", 24)
+        
+        # 第一步：解析发布时间为datetime对象
+        def parse_time(time_str):
+            if pd.isna(time_str) or time_str == "":
+                return None
+            return TimeParser.parse(str(time_str))
+        
+        df["__publish_dt__"] = df["发布时间"].apply(parse_time)
+        
+        # 记录要保留的索引
+        indices_to_keep = []
+        processed_groups = set()
+        
+        # 按平台和标题分组
+        for (platform, title), group in df.groupby(["平台来源", "文章标题"]):
+            if len(group) == 1:
+                # 只有一条数据，直接保留
+                indices_to_keep.extend(group.index.tolist())
+                continue
             
-            return f"{title}|||{platform}|||{publish_time}"
+            # 多条数据，需要检查时间差
+            sorted_group = group.sort_values("__publish_dt__", ascending=False)
+            kept_indices = []
+            
+            for idx, row in sorted_group.iterrows():
+                row_dt = row["__publish_dt__"]
+                
+                # 检查是否与已保留的条目重复
+                is_duplicate = False
+                for kept_idx in kept_indices:
+                    kept_row = sorted_group.loc[kept_idx]
+                    kept_dt = kept_row["__publish_dt__"]
+                    
+                    # 如果两个时间都能解析，计算时间差
+                    if row_dt is not None and kept_dt is not None:
+                        # 计算时间差（小时）
+                        time_diff_hours = abs(TimeParser.time_difference_hours(row_dt, kept_dt))
+                        if time_diff_hours <= time_window_hours:
+                            is_duplicate = True
+                            break
+                    else:
+                        # 如果有一个时间无法解析，使用标题和平台作为判断
+                        is_duplicate = True
+                        break
+                
+                if not is_duplicate:
+                    kept_indices.append(idx)
+            
+            indices_to_keep.extend(kept_indices)
         
-        # 创建唯一标识列
-        df["__unique_key__"] = df.apply(create_unique_key, axis=1)
+        # 按原始顺序排序
+        indices_to_keep.sort()
         
-        # 去重，保留第一条
-        deduplicated_df = df.drop_duplicates(subset=["__unique_key__"], keep="first")
+        # 构建去重后的数据框
+        deduplicated_df = df.loc[indices_to_keep].copy()
         
         # 移除辅助列
-        deduplicated_df = deduplicated_df.drop(columns=["__unique_key__"])
+        if "__publish_dt__" in deduplicated_df.columns:
+            deduplicated_df = deduplicated_df.drop(columns=["__publish_dt__"])
         
         # 计算去除的重复条数
         removed_count = original_count - len(deduplicated_df)
