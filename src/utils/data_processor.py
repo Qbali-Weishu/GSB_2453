@@ -1,6 +1,7 @@
 import os
 import sys
 import pandas as pd
+import difflib
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 
@@ -118,8 +119,9 @@ class DataProcessor:
         去除重复数据
         
         去重规则：
-        1. 相同文章标题 + 相同平台来源 + 发布时间在24小时内视为重复
-        2. 使用datetime精确计算时间差，而不是简单的字符串比较
+        1. 相似文章标题 + 相同平台来源 + 发布时间在24小时内视为重复
+        2. 使用标题相似度阈值判断相似标题（默认0.9）
+        3. 使用datetime精确计算时间差
         
         Args:
             df: 原始数据框
@@ -133,73 +135,117 @@ class DataProcessor:
         original_count = len(df)
         df = df.copy()
         
-        # 获取去重配置
         dedup_config = ConfigLoader.get_deduplication_config()
         time_window_hours = dedup_config.get("time_window_hours", 24)
+        similarity_threshold = dedup_config.get("title_similarity_threshold", 0.9)
         
-        # 第一步：解析发布时间为datetime对象
         def parse_time(time_str):
-            if pd.isna(time_str) or time_str == "":
+            if pd.isna(time_str) or time_str == "" or time_str == TimeParser.PARSE_FAILED_MARKER:
                 return None
             return TimeParser.parse(str(time_str))
         
         df["__publish_dt__"] = df["发布时间"].apply(parse_time)
         
-        # 记录要保留的索引
         indices_to_keep = []
-        processed_groups = set()
         
-        # 按平台和标题分组
-        for (platform, title), group in df.groupby(["平台来源", "文章标题"]):
-            if len(group) == 1:
-                # 只有一条数据，直接保留
-                indices_to_keep.extend(group.index.tolist())
-                continue
+        for platform, platform_group in df.groupby("平台来源"):
+            platform_df = platform_group.copy()
+            titles = platform_df["文章标题"].tolist()
+            indices = platform_df.index.tolist()
             
-            # 多条数据，需要检查时间差
-            sorted_group = group.sort_values("__publish_dt__", ascending=False)
-            kept_indices = []
+            grouped_indices = self._group_similar_titles(titles, indices, similarity_threshold)
             
-            for idx, row in sorted_group.iterrows():
-                row_dt = row["__publish_dt__"]
+            for group_indices in grouped_indices:
+                if len(group_indices) == 1:
+                    indices_to_keep.extend(group_indices)
+                    continue
                 
-                # 检查是否与已保留的条目重复
-                is_duplicate = False
-                for kept_idx in kept_indices:
-                    kept_row = sorted_group.loc[kept_idx]
-                    kept_dt = kept_row["__publish_dt__"]
+                group_df = platform_df.loc[group_indices].copy()
+                sorted_group = group_df.sort_values("__publish_dt__", ascending=False)
+                kept_indices = []
+                
+                for idx, row in sorted_group.iterrows():
+                    row_dt = row["__publish_dt__"]
                     
-                    # 如果两个时间都能解析，计算时间差
-                    if row_dt is not None and kept_dt is not None:
-                        # 计算时间差（小时）
-                        time_diff_hours = abs(TimeParser.time_difference_hours(row_dt, kept_dt))
-                        if time_diff_hours <= time_window_hours:
-                            is_duplicate = True
-                            break
-                    else:
-                        # 如果有一个时间无法解析，使用标题和平台作为判断
-                        is_duplicate = True
-                        break
+                    is_duplicate = False
+                    for kept_idx in kept_indices:
+                        kept_row = sorted_group.loc[kept_idx]
+                        kept_dt = kept_row["__publish_dt__"]
+                        
+                        if row_dt is not None and kept_dt is not None:
+                            time_diff_hours = abs(TimeParser.time_difference_hours(row_dt, kept_dt))
+                            if time_diff_hours <= time_window_hours:
+                                is_duplicate = True
+                                break
+                        else:
+                            if similarity_threshold >= 0.9:
+                                is_duplicate = True
+                                break
+                    
+                    if not is_duplicate:
+                        kept_indices.append(idx)
                 
-                if not is_duplicate:
-                    kept_indices.append(idx)
-            
-            indices_to_keep.extend(kept_indices)
+                indices_to_keep.extend(kept_indices)
         
-        # 按原始顺序排序
-        indices_to_keep.sort()
+        indices_to_keep = sorted(list(set(indices_to_keep)))
         
-        # 构建去重后的数据框
         deduplicated_df = df.loc[indices_to_keep].copy()
         
-        # 移除辅助列
         if "__publish_dt__" in deduplicated_df.columns:
             deduplicated_df = deduplicated_df.drop(columns=["__publish_dt__"])
         
-        # 计算去除的重复条数
         removed_count = original_count - len(deduplicated_df)
         
         return deduplicated_df, removed_count
+    
+    def _group_similar_titles(self, titles: List[str], indices: List[int], 
+                               threshold: float = 0.9) -> List[List[int]]:
+        """
+        根据标题相似度分组
+        
+        Args:
+            titles: 标题列表
+            indices: 对应的索引列表
+            threshold: 相似度阈值（0-1）
+            
+        Returns:
+            List[List[int]]: 分组后的索引列表
+        """
+        if not titles:
+            return []
+        
+        grouped = []
+        processed = set()
+        
+        for i in range(len(titles)):
+            if i in processed:
+                continue
+            
+            current_group = [indices[i]]
+            processed.add(i)
+            
+            current_title = str(titles[i]).lower()
+            
+            for j in range(i + 1, len(titles)):
+                if j in processed:
+                    continue
+                
+                other_title = str(titles[j]).lower()
+                
+                if current_title == other_title:
+                    current_group.append(indices[j])
+                    processed.add(j)
+                    continue
+                
+                if threshold < 1.0:
+                    similarity = difflib.SequenceMatcher(None, current_title, other_title).ratio()
+                    if similarity >= threshold:
+                        current_group.append(indices[j])
+                        processed.add(j)
+            
+            grouped.append(current_group)
+        
+        return grouped
     
     def generate_platform_summary(self, df: pd.DataFrame) -> pd.DataFrame:
         """
@@ -356,5 +402,49 @@ class DataProcessor:
                     
                     adjusted_width = min(max_length + 2, 40)
                     worksheet.column_dimensions[column_letter].width = adjusted_width
+        
+        return output_path
+    
+    def export_to_csv(self,
+                      data_df: pd.DataFrame,
+                      output_path: str,
+                      platform_summary: Optional[pd.DataFrame] = None,
+                      processing_summary: Optional[List[Dict[str, Any]]] = None) -> str:
+        """
+        导出数据到CSV文件
+        
+        Args:
+            data_df: 标准数据框
+            output_path: 输出文件路径
+            platform_summary: 平台统计简表（可选）
+            processing_summary: 处理摘要（可选）
+            
+        Returns:
+            str: 输出文件路径
+        """
+        output_dir = os.path.dirname(output_path)
+        if output_dir and not os.path.exists(output_dir):
+            os.makedirs(output_dir)
+        
+        if not data_df.empty:
+            try:
+                data_df_sorted = data_df.sort_values(by="发布时间", ascending=False)
+            except:
+                data_df_sorted = data_df
+            
+            data_df_sorted.to_csv(output_path, index=False, encoding='utf-8-sig')
+        else:
+            data_df.to_csv(output_path, index=False, encoding='utf-8-sig')
+        
+        if platform_summary is not None and not platform_summary.empty:
+            base_path = os.path.splitext(output_path)[0]
+            summary_path = f"{base_path}_platform_summary.csv"
+            platform_summary.to_csv(summary_path, index=False, encoding='utf-8-sig')
+        
+        if processing_summary:
+            base_path = os.path.splitext(output_path)[0]
+            summary_path = f"{base_path}_processing_summary.csv"
+            summary_df = pd.DataFrame(processing_summary)
+            summary_df.to_csv(summary_path, index=False, encoding='utf-8-sig')
         
         return output_path

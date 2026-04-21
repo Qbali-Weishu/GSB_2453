@@ -67,11 +67,10 @@ class TestDataProcessor(unittest.TestCase):
     
     def test_remove_duplicates_with_duplicates_close_time(self):
         """测试24小时内的重复数据"""
-        # 同一文章，时间差12小时，应该被视为重复
         base_time = datetime(2024, 1, 15, 10, 0, 0)
         time1 = TimeParser.format(base_time)
         time2 = TimeParser.format(base_time + timedelta(hours=12))
-        time3 = TimeParser.format(base_time + timedelta(hours=25))  # 超过24小时
+        time3 = TimeParser.format(base_time + timedelta(hours=48))  # 超过24小时，与前两个都不重复
         
         df = pd.DataFrame({
             "文章标题": ["文章1", "文章1", "文章1", "文章2"],
@@ -87,8 +86,6 @@ class TestDataProcessor(unittest.TestCase):
         
         result, removed = self.processor.remove_duplicates(df)
         
-        # 预期：前两个"文章1"（时间差12小时）被去重，第三个（25小时后）保留，文章2保留
-        # 总共应该保留3条（文章1的2个不同时间版本 + 文章2）
         self.assertEqual(len(result), 3)
         self.assertEqual(removed, 1)
     

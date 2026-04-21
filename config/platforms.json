@@ -114,7 +114,7 @@
   ],
   "deduplication": {
     "time_window_hours": 24,
-    "title_similarity_threshold": 0.9
+    "title_similarity_threshold": 0.8
   },
   "output": {
     "standard_columns": [

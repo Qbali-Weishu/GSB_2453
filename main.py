@@ -36,30 +36,31 @@ def cli():
 @click.argument('input_folder', type=click.Path(exists=True, file_okay=False, dir_okay=True))
 @click.option('-o', '--output', 'output_file', type=click.Path(), 
               help='输出文件路径（默认为输入文件夹下的data_summary_YYYYMMDD.xlsx）')
+@click.option('-f', '--format', 'file_format', type=click.Choice(['xlsx', 'csv']), default='xlsx',
+              help='输出文件格式（默认xlsx）')
 @click.option('--no-deduplication', 'no_deduplication', is_flag=True,
               help='禁用自动去重功能')
 @click.option('--verbose', '-v', is_flag=True, help='显示详细处理信息')
-def process(input_folder: str, output_file: Optional[str], no_deduplication: bool, verbose: bool):
+def process(input_folder: str, output_file: Optional[str], file_format: str, 
+            no_deduplication: bool, verbose: bool):
     """
     处理文件夹中的数据文件，合并输出为汇总表
     
     INPUT_FOLDER: 包含多平台原始导出文件的文件夹路径
     """
     click.echo(f"开始处理文件夹: {input_folder}")
+    click.echo(f"输出格式: {file_format}")
     click.echo("=" * 50)
     
     try:
-        # 初始化数据处理器
         processor = DataProcessor()
         
-        # 处理文件夹中的所有文件
         click.echo("正在读取并解析文件...")
         combined_df = processor.process_folder(input_folder)
         
         if verbose:
             click.echo(f"原始数据条数: {len(combined_df)}")
         
-        # 去重处理
         if not no_deduplication:
             click.echo("正在去除重复数据...")
             deduplicated_df, removed_count = processor.remove_duplicates(combined_df)
@@ -75,7 +76,6 @@ def process(input_folder: str, output_file: Optional[str], no_deduplication: boo
             if verbose:
                 click.echo("已禁用去重功能")
         
-        # 生成平台统计简表
         click.echo("正在生成平台统计...")
         platform_summary = processor.generate_platform_summary(deduplicated_df)
         
@@ -83,24 +83,30 @@ def process(input_folder: str, output_file: Optional[str], no_deduplication: boo
             click.echo("\n平台统计概览:")
             click.echo(platform_summary.to_string(index=False))
         
-        # 确定输出文件路径
         if output_file is None:
             timestamp = datetime.now().strftime("%Y%m%d")
-            output_file = os.path.join(input_folder, f"data_summary_{timestamp}.xlsx")
+            output_file = os.path.join(input_folder, f"data_summary_{timestamp}.{file_format}")
         
-        # 确保输出目录存在
         output_dir = os.path.dirname(output_file)
         if output_dir and not os.path.exists(output_dir):
             os.makedirs(output_dir)
         
-        # 导出到Excel
         click.echo(f"\n正在导出数据到: {output_file}")
-        processor.export_to_excel(
-            data_df=deduplicated_df,
-            output_path=output_file,
-            platform_summary=platform_summary,
-            processing_summary=processor.processing_summary
-        )
+        
+        if file_format == 'xlsx':
+            processor.export_to_excel(
+                data_df=deduplicated_df,
+                output_path=output_file,
+                platform_summary=platform_summary,
+                processing_summary=processor.processing_summary
+            )
+        else:
+            processor.export_to_csv(
+                data_df=deduplicated_df,
+                output_path=output_file,
+                platform_summary=platform_summary,
+                processing_summary=processor.processing_summary
+            )
         
         click.echo("=" * 50)
         click.echo(click.style("处理完成！", fg='green'))

@@ -1,6 +1,6 @@
 import re
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Tuple
 
 
 class TimeParser:
@@ -29,24 +29,31 @@ class TimeParser:
         (re.compile(r'现在'), 'now'),
     ]
     
+    # 默认时间值（用于解析失败时）
+    DEFAULT_TIME = datetime(1970, 1, 1, 0, 0, 0)
+    # 时间解析失败的标记
+    PARSE_FAILED_MARKER = "1970-01-01 00:00:00"
+    
     @classmethod
-    def parse(cls, time_str: str, reference_time: Optional[datetime] = None) -> Optional[datetime]:
+    def parse(cls, time_str: str, reference_time: Optional[datetime] = None, 
+              default_time: Optional[datetime] = None) -> Optional[datetime]:
         """
         解析时间字符串
         
         Args:
             time_str: 时间字符串
             reference_time: 参考时间，用于计算相对时间，默认为当前时间
+            default_time: 解析失败时返回的默认时间，如果为None则返回None
             
         Returns:
-            Optional[datetime]: 解析后的datetime对象，解析失败返回None
+            Optional[datetime]: 解析后的datetime对象，解析失败返回default_time或None
         """
         if not time_str or not isinstance(time_str, str):
-            return None
+            return default_time
         
         time_str = time_str.strip()
         if not time_str:
-            return None
+            return default_time
         
         if reference_time is None:
             reference_time = datetime.now()
@@ -66,7 +73,33 @@ class TimeParser:
         if result is not None:
             return result
         
-        return None
+        return default_time
+    
+    @classmethod
+    def parse_with_fallback(cls, time_str: str, reference_time: Optional[datetime] = None,
+                             fallback_to_default: bool = True) -> Tuple[datetime, bool]:
+        """
+        解析时间字符串，带有回退机制
+        
+        Args:
+            time_str: 时间字符串
+            reference_time: 参考时间，用于计算相对时间，默认为当前时间
+            fallback_to_default: 是否回退到默认时间
+            
+        Returns:
+            Tuple[datetime, bool]: (解析后的时间, 是否解析成功)
+        """
+        result = cls.parse(time_str, reference_time, default_time=None)
+        
+        if result is not None:
+            return result, True
+        
+        # 解析失败，返回默认时间
+        if fallback_to_default:
+            return cls.DEFAULT_TIME, False
+        
+        # 不回退，返回当前时间并标记失败
+        return datetime.now(), False
     
     @classmethod
     def _parse_relative(cls, time_str: str, reference_time: datetime) -> Optional[datetime]:
