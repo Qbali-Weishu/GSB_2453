@@ -134,6 +134,57 @@ class TestDataProcessor(unittest.TestCase):
         
         click.echo(f"传递相似度测试通过！去除了 {removed} 条重复数据")
     
+    def test_remove_duplicates_invalid_time(self):
+        """测试时间解析失败的去重逻辑
+        
+        规则：
+        1. 只有两边都能解析时间时才做24小时比较
+        2. 时间解析失败的，同一相似组内只保留一条
+        3. 不应该用相似度阈值来瞎判断时间解析失败的记录
+        
+        测试场景：
+        - A: 有效时间 10:00，标题相似
+        - B: 有效时间 11:00（与A在24小时内，应被去重）
+        - C: 时间解析失败
+        - D: 时间解析失败（与C标题相似，应被去重）
+        """
+        from utils.time_parser import TimeParser
+        
+        df = pd.DataFrame({
+            "文章标题": [
+                "如何提升工作效率的10个技巧",
+                "如何提升工作效率的十个技巧",
+                "如何提升工作效率的10个技巧",
+                "如何提升工作效率的十个技巧"
+            ],
+            "发布时间": [
+                "2024-01-15 10:00:00",
+                "2024-01-15 11:00:00",
+                TimeParser.PARSE_FAILED_MARKER,
+                TimeParser.PARSE_FAILED_MARKER
+            ],
+            "阅读量": [1000, 1500, 2000, 2500],
+            "点赞数": [100, 150, 200, 250],
+            "评论数": [50, 75, 100, 125],
+            "分享数": [30, 45, 60, 75],
+            "收藏数": [20, 30, 40, 50],
+            "平台来源": ["微博", "微博", "微博", "微博"],
+            "文章链接": ["", "", "", ""]
+        })
+        
+        result, removed = self.processor.remove_duplicates(df)
+        
+        self.assertEqual(len(result), 2, 
+                         "应该剩下2条：1条有效时间（去重后）+ 1条时间解析失败（去重后）")
+        
+        valid_time_count = len(result[result["发布时间"] != TimeParser.PARSE_FAILED_MARKER])
+        invalid_time_count = len(result[result["发布时间"] == TimeParser.PARSE_FAILED_MARKER])
+        
+        self.assertEqual(valid_time_count, 1, "有效时间应该只保留1条")
+        self.assertEqual(invalid_time_count, 1, "时间解析失败的应该只保留1条")
+        
+        click.echo(f"时间解析失败去重测试通过！去除了 {removed} 条重复数据")
+    
     def test_remove_duplicates_different_platforms(self):
         """测试不同平台的相同标题不被去重"""
         df = pd.DataFrame({

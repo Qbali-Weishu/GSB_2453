@@ -120,9 +120,10 @@ class DataProcessor:
         去除重复数据
         
         去重规则：
-        1. 相似文章标题 + 相同平台来源 + 发布时间在24小时内视为重复
-        2. 使用标题相似度阈值判断相似标题（默认0.9）
-        3. 使用datetime精确计算时间差
+        1. 按标题相似度分组（连通分量算法）
+        2. 同一组内：
+           - 有有效时间的记录：按时间24小时窗口去重（只对两边都能解析的时间比较）
+           - 无有效时间的记录：同一相似组内只保留一条
         
         Args:
             df: 原始数据框
@@ -138,7 +139,7 @@ class DataProcessor:
         
         dedup_config = ConfigLoader.get_deduplication_config()
         time_window_hours = dedup_config.get("time_window_hours", 24)
-        similarity_threshold = dedup_config.get("title_similarity_threshold", 0.9)
+        similarity_threshold = dedup_config.get("title_similarity_threshold", 0.8)
         
         def parse_time(time_str):
             if pd.isna(time_str) or time_str == "" or time_str == TimeParser.PARSE_FAILED_MARKER:
@@ -146,6 +147,7 @@ class DataProcessor:
             return TimeParser.parse(str(time_str))
         
         df["__publish_dt__"] = df["发布时间"].apply(parse_time)
+        df["__has_valid_time__"] = df["__publish_dt__"].notna()
         
         indices_to_keep = []
         
@@ -162,38 +164,49 @@ class DataProcessor:
                     continue
                 
                 group_df = platform_df.loc[group_indices].copy()
-                sorted_group = group_df.sort_values("__publish_dt__", ascending=False)
-                kept_indices = []
                 
-                for idx, row in sorted_group.iterrows():
-                    row_dt = row["__publish_dt__"]
+                valid_time_mask = group_df["__has_valid_time__"]
+                valid_time_df = group_df[valid_time_mask].copy()
+                invalid_time_df = group_df[~valid_time_mask].copy()
+                
+                kept_in_group = []
+                
+                if not valid_time_df.empty:
+                    sorted_valid = valid_time_df.sort_values("__publish_dt__", ascending=False)
+                    kept_valid = []
                     
-                    is_duplicate = False
-                    for kept_idx in kept_indices:
-                        kept_row = sorted_group.loc[kept_idx]
-                        kept_dt = kept_row["__publish_dt__"]
+                    for idx, row in sorted_valid.iterrows():
+                        row_dt = row["__publish_dt__"]
                         
-                        if row_dt is not None and kept_dt is not None:
+                        is_duplicate = False
+                        for kept_idx in kept_valid:
+                            kept_row = sorted_valid.loc[kept_idx]
+                            kept_dt = kept_row["__publish_dt__"]
+                            
                             time_diff_hours = abs(TimeParser.time_difference_hours(row_dt, kept_dt))
                             if time_diff_hours <= time_window_hours:
                                 is_duplicate = True
                                 break
-                        else:
-                            if similarity_threshold >= 0.9:
-                                is_duplicate = True
-                                break
+                        
+                        if not is_duplicate:
+                            kept_valid.append(idx)
                     
-                    if not is_duplicate:
-                        kept_indices.append(idx)
+                    kept_in_group.extend(kept_valid)
                 
-                indices_to_keep.extend(kept_indices)
+                if not invalid_time_df.empty:
+                    first_invalid_idx = invalid_time_df.index[0]
+                    kept_in_group.append(first_invalid_idx)
+                
+                indices_to_keep.extend(kept_in_group)
         
         indices_to_keep = sorted(list(set(indices_to_keep)))
         
         deduplicated_df = df.loc[indices_to_keep].copy()
         
-        if "__publish_dt__" in deduplicated_df.columns:
-            deduplicated_df = deduplicated_df.drop(columns=["__publish_dt__"])
+        cols_to_drop = ["__publish_dt__", "__has_valid_time__"]
+        for col in cols_to_drop:
+            if col in deduplicated_df.columns:
+                deduplicated_df = deduplicated_df.drop(columns=[col])
         
         removed_count = original_count - len(deduplicated_df)
         
